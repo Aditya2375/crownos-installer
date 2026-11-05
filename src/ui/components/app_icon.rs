@@ -29,6 +29,7 @@ mod tests {
             crate::ui::components::app_icons::CODEX,
             crate::ui::components::app_icons::CURSOR,
             crate::ui::components::app_icons::WINDOWS_APPS,
+            crate::ui::components::app_icons::ANDROID_APPS,
         ] {
             assert!(decode_rgba(encoded).is_some());
         }

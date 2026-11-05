@@ -837,6 +837,57 @@ fn the_ai_page_fits_short_and_narrow_windows() {
 }
 
 #[test]
+fn android_apps_start_with_google_play_and_add_their_setup_step() {
+    let mut wizard = on(iso_wizard(), Page::Apps);
+    sign_in(&mut wizard);
+    let mut app = window(wizard);
+    let android = role(Role::Checkbox).name("Android apps");
+    let google_play = role(Role::Checkbox).name("Google Play");
+    assert_eq!(app.find(android.clone()).states.checked, Some(false));
+    assert_eq!(app.find(google_play.clone()).states.checked, Some(false));
+
+    app.click(android.clone()).settle();
+    assert_eq!(app.find(google_play.clone()).states.checked, Some(true));
+    app.click(google_play.clone()).settle();
+    assert_eq!(app.find(google_play.clone()).states.checked, Some(false));
+    assert_eq!(app.find(android.clone()).states.checked, Some(true));
+    press(&mut app, "Continue");
+    press(&mut app, "Continue");
+    assert!(showing(&mut app, "Ready to install"));
+    assert!(app.exists(role(Role::ListItem).name("Setting up Android apps")));
+
+    press(&mut app, "Go back");
+    press(&mut app, "Go back");
+    app.click(android.clone()).settle();
+    assert_eq!(app.find(google_play).states.checked, Some(false));
+    press(&mut app, "Continue");
+    press(&mut app, "Continue");
+    assert!(!app.exists(role(Role::ListItem).name("Setting up Android apps")));
+}
+
+#[test]
+fn google_play_turns_android_apps_on() {
+    let mut app = window(on(iso_wizard(), Page::Apps));
+    app.click(role(Role::Checkbox).name("Google Play")).settle();
+    assert_eq!(
+        app.find(role(Role::Checkbox).name("Android apps"))
+            .states
+            .checked,
+        Some(true)
+    );
+}
+
+#[test]
+fn android_apps_are_not_offered_where_android_cannot_run() {
+    let mut context = iso_context();
+    context.snapshot.android_available = false;
+    let mut app = window(on(Wizard::ready(context, Mode::Commit), Page::Apps));
+    assert!(!app.exists(role(Role::Checkbox).name("Android apps")));
+    assert!(!app.exists(role(Role::Checkbox).name("Google Play")));
+    assert!(app.exists(role(Role::Checkbox).name("Windows apps")));
+}
+
+#[test]
 fn the_install_page_shows_finished_running_and_waiting_steps() {
     let mut wizard = committed();
     for index in 0..3 {

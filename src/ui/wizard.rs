@@ -8,7 +8,7 @@ use crate::engine::exec::{Event, Mode, Secrets};
 use crate::engine::plan::{IsoInput, Plan, PlanInput, Refusal, plan, plan_iso};
 use crate::engine::probe::Disk;
 use crate::network::Network;
-use crate::oobe::{Browser, DeveloperTools, WindowsApps};
+use crate::oobe::{AndroidApps, Browser, DeveloperTools, WindowsApps};
 use crate::provenance::Provenance;
 
 use super::editor::{PartitionAction, Row};
@@ -46,6 +46,8 @@ pub struct Wizard {
     pub browser: Browser,
     /// The developer tools the new system downloads after its first boot.
     pub developer_tools: DeveloperTools,
+    /// Whether the new system sets up Android apps, and with which image.
+    pub android_apps: AndroidApps,
     /// The plan as of the last time something that matters changed. Recomputed
     /// rather than derived per frame, so the confirmation page is showing the
     /// same value the install will run.
@@ -85,6 +87,9 @@ impl Wizard {
         let developer_tools = install
             .map(|install| install.developer_tools)
             .unwrap_or_default();
+        let android_apps = install
+            .map(|install| install.android_apps)
+            .unwrap_or_default();
         let mut wizard = Self {
             page,
             form,
@@ -93,6 +98,7 @@ impl Wizard {
             windows_apps,
             browser,
             developer_tools,
+            android_apps,
             ..Self::blocked_on(Ok(context), mode)
         };
         wizard.restage_plan();
@@ -131,6 +137,7 @@ impl Wizard {
             windows_apps: WindowsApps::default(),
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
+            android_apps: AndroidApps::default(),
             staged: None,
             progress: InstallProgress::default(),
             mode,
@@ -279,6 +286,7 @@ impl Wizard {
                 oobe.install.windows_apps = self.windows_apps;
                 oobe.install.browser = self.browser;
                 oobe.install.developer_tools = self.developer_tools;
+                oobe.install.android_apps = self.android_apps;
                 plan(&PlanInput {
                     oobe: &oobe,
                     snapshot: &context.snapshot,
@@ -314,6 +322,11 @@ impl Wizard {
         self.restage_plan();
     }
 
+    pub fn set_android_apps(&mut self, android_apps: AndroidApps) {
+        self.android_apps = android_apps;
+        self.restage_plan();
+    }
+
     fn plan_iso(
         &self,
         context: &Context,
@@ -340,6 +353,7 @@ impl Wizard {
             windows_apps: self.windows_apps,
             browser: self.browser,
             developer_tools: self.developer_tools,
+            android_apps: self.android_apps,
         })
     }
 

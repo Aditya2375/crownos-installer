@@ -4,8 +4,8 @@
 use crate::engine::plan::NewIds;
 use crate::engine::probe::{Disk, Mount, Partition, SystemSnapshot};
 use crate::oobe::{
-    AiFeatures, Browser, DeveloperTools, Install, Locale, Oobe, SCHEMA_VERSION, Staging,
-    StagingKind, SwapPlan, Target, WindowsApps,
+    AiFeatures, AndroidApps, Browser, DeveloperTools, Install, Locale, Oobe, SCHEMA_VERSION,
+    Staging, StagingKind, SwapPlan, Target, WindowsApps,
 };
 use crate::provenance::Provenance;
 use crate::ui::Context;
@@ -260,6 +260,7 @@ fn snapshot(disks: Vec<Disk>) -> SystemSnapshot {
         }],
         ai_shipped: true,
         ai_app_packages: vec!["crowndictator", "crownos-voice", "suja"],
+        android_available: true,
     }
 }
 
@@ -336,6 +337,7 @@ pub fn windows_context_shifted(auto_install: bool, shift: u64) -> Context {
             ai_features: AiFeatures::Disabled,
             ai_level: None,
             windows_apps: WindowsApps::Disabled,
+            android_apps: AndroidApps::Disabled,
             browser: Browser::Chromium,
             developer_tools: DeveloperTools::default(),
         },

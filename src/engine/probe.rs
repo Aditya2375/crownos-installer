@@ -45,7 +45,10 @@ use crate::util::{manifest, meminfo, package_list};
 
 use super::ai::CPU_META;
 use super::ai_level::AiLevel;
-use super::base::{INSTALL_BASE_LIVE_PATH, MANIFEST_LIVE_PATH, REPO_KEY_LIVE_PATH};
+use super::android::{self, ANDROID_PACKAGE};
+use super::base::{
+    INSTALL_BASE_LIVE_PATH, MANIFEST_LIVE_PATH, OFFLINE_PACMAN_CONF, REPO_KEY_LIVE_PATH,
+};
 use super::setup;
 
 /// Where archiso mounts the medium it booted from.
@@ -199,6 +202,10 @@ pub struct SystemSnapshot {
     pub ai_shipped: bool,
     /// The packages of the AI apps that the release's repository has.
     pub ai_app_packages: Vec<&'static str>,
+    /// Whether this kernel and CPU can run Android and the live image's
+    /// offline repository has the packages for it. Android apps are offered
+    /// only when they can.
+    pub android_available: bool,
 }
 
 impl SystemSnapshot {
@@ -517,6 +524,7 @@ pub fn probe(system: &dyn System) -> Result<SystemSnapshot> {
             .as_deref()
             .map(ai_app_packages)
             .unwrap_or_default(),
+        android_available: runs_android(system) && bundles(system, ANDROID_PACKAGE),
     })
 }
 
@@ -527,6 +535,22 @@ fn ai_app_packages(manifest: &str) -> Vec<&'static str> {
         .map(|app| app.package)
         .filter(|package| manifest::ships_package(manifest, package))
         .collect()
+}
+
+/// Whether the live image's offline repository can install `package`.
+fn bundles(system: &dyn System, package: &str) -> bool {
+    system
+        .run("pacman", &["--config", OFFLINE_PACMAN_CONF, "-Sp", package])
+        .is_ok()
+}
+
+/// Whether this kernel's page size and this CPU are ones Android runs on. If
+/// the page size cannot be read, Android is not offered, because its setup
+/// would fail after the first boot.
+fn runs_android(system: &dyn System) -> bool {
+    system
+        .run("getconf", &["PAGESIZE"])
+        .is_ok_and(|page_size| android::host_runs_android(std::env::consts::ARCH, &page_size))
 }
 
 /// The machine's GPUs and NPUs. An unreadable bus is no accelerators, which
@@ -1150,6 +1174,11 @@ pub(crate) mod fixture {
             )
             .with_command("sfdisk --json /dev/sda", sfdisk)
             .with_command(
+                "pacman --config /etc/pacman.d/crownos-offline.conf -Sp crownos-android",
+                "file:///var/cache/crownos/mirror/crownos-android-0.1.0-1-x86_64.pkg.tar.zst",
+            )
+            .with_command("getconf PAGESIZE", "4096\n")
+            .with_command(
                 "findmnt --json --list --output SOURCE,TARGET,FSTYPE",
                 findmnt,
             )
@@ -1404,5 +1433,19 @@ mod tests {
         assert_eq!(gpt_usable_range(1_000, 512), Some((34, 966)));
         assert_eq!(gpt_usable_range(1_000, 4096), Some((6, 994)));
         assert_eq!(gpt_usable_range(60, 512), None);
+    }
+
+    #[test]
+    fn android_is_offered_only_on_4k_pages_with_the_packages_bundled() {
+        let available = |system: &FakeSystem| probe(system).expect("probe").android_available;
+        let standard = || machine(FINDMNT_JSON_IN_RAM);
+        assert!(available(&standard()));
+        assert!(!available(
+            &standard().with_command("getconf PAGESIZE", "16384\n")
+        ));
+        assert!(!available(&blank_machine(
+            FINDMNT_JSON_IN_RAM,
+            BLANK_LSBLK_JSON
+        )));
     }
 }

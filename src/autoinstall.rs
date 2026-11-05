@@ -14,7 +14,7 @@ use crate::engine::ai_level::AiLevel;
 use crate::engine::exec::{Event, Mode, Secrets, execute};
 use crate::engine::plan::{Account, IsoInput, Plan, Step, plan_iso};
 use crate::engine::probe::RealSystem;
-use crate::oobe::{AiFeatures, Browser, DeveloperTools, Locale, WindowsApps};
+use crate::oobe::{AiFeatures, AndroidApps, Browser, DeveloperTools, Locale, WindowsApps};
 use crate::ui;
 
 /// The line a successful run ends with, which the install test waits for.
@@ -41,6 +41,8 @@ pub struct Config {
     pub browser: Browser,
     #[serde(default)]
     pub developer_tools: DeveloperTools,
+    #[serde(default)]
+    pub android_apps: AndroidApps,
 }
 
 impl Config {
@@ -83,6 +85,7 @@ fn plan_for(context: &ui::Context, config: &Config) -> Result<Plan> {
         windows_apps: config.windows_apps,
         browser: config.browser,
         developer_tools: config.developer_tools,
+        android_apps: config.android_apps,
     })
     .context("the install was refused")
 }
@@ -122,6 +125,20 @@ mod tests {
             serde_json::from_str(r#"{"username":"crown","password":"pw","hostname":"box"}"#)
                 .expect("a minimal config parses");
         assert!(config.kernel_args.is_empty());
+        assert_eq!(config.android_apps, AndroidApps::Disabled);
+    }
+
+    #[test]
+    fn android_apps_are_chosen_with_or_without_google_play() {
+        let config: Config = serde_json::from_str(
+            r#"{"username":"crown","password":"pw","hostname":"box",
+                "android_apps":{"enabled":{"google_play":false}}}"#,
+        )
+        .expect("an Android config parses");
+        assert_eq!(
+            config.android_apps,
+            AndroidApps::Enabled { google_play: false }
+        );
     }
 
     #[test]

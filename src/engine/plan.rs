@@ -62,8 +62,8 @@ use std::fmt;
 use crownos_config::system::SetupConfig;
 
 use crate::oobe::{
-    AiFeatures, Browser, DeveloperTools, Locale, Oobe, StagingKind, SwapPlan, UserAccount,
-    WindowsApps,
+    AiFeatures, AndroidApps, Browser, DeveloperTools, Locale, Oobe, StagingKind, SwapPlan,
+    UserAccount, WindowsApps,
 };
 use crate::util::cpuinfo::Microarch;
 use crate::util::manifest;
@@ -71,6 +71,7 @@ use crate::util::manifest;
 use super::ai;
 use super::ai_level::AiLevel;
 use super::ai_setup::AiSetup;
+use super::android;
 use super::base;
 use super::boot::EspOrigin;
 use super::btrfs;
@@ -699,6 +700,8 @@ pub enum Step {
     /// Set up the NVIDIA driver and fetch the parts of the graphics stack the
     /// live image could not bundle.
     ConfigureGraphics { root: String, plan: GraphicsPlan },
+    /// Record that Android apps were chosen and arm their first-boot setup.
+    ConfigureAndroid { root: String, google_play: bool },
     /// `genfstab` into the new system's `/etc/fstab`.
     GenerateFstab { root: String },
     /// Create a swapfile and add it to fstab.
@@ -848,6 +851,7 @@ impl Step {
             Self::ConfigureAi { .. } => "Saving the AI level".to_owned(),
             Self::ConfigureSetup { .. } => "Saving the setup choices".to_owned(),
             Self::ConfigureGraphics { .. } => "Setting up graphics drivers".to_owned(),
+            Self::ConfigureAndroid { .. } => "Setting up Android apps".to_owned(),
             Self::GenerateFstab { .. } => "Writing the filesystem table".to_owned(),
             Self::CreateSwapFile { .. } => "Creating the swap file".to_owned(),
             Self::ConfigureCompressedMemory { .. } => "Setting up compressed memory".to_owned(),
@@ -1576,11 +1580,16 @@ fn system_steps(
     } else {
         EspOrigin::Shared
     };
+    let google_play = match oobe.install.android_apps {
+        AndroidApps::Enabled { google_play } if snapshot.android_available => Some(google_play),
+        _ => None,
+    };
     let mut packages = base::packages(
         &snapshot.install_base_packages,
         snapshot.published_packages.as_deref().unwrap_or_default(),
         &snapshot.published_online,
     );
+    packages.retain(|package| !android::is_android_package(package));
     packages.extend(
         graphics_plan
             .offline_packages
@@ -1588,7 +1597,11 @@ fn system_steps(
             .copied()
             .map(str::to_owned),
     );
+    if google_play.is_some() {
+        packages.extend(android::packages(&snapshot.accelerators).map(str::to_owned));
+    }
     let mut online_packages: Vec<String> = snapshot.published_online.clone();
+    online_packages.retain(|package| !android::is_android_package(package));
     for package in ai_setup.packages() {
         if !online_packages.iter().any(|listed| listed == package) {
             online_packages.push(package.to_owned());
@@ -1708,6 +1721,12 @@ fn system_steps(
         root: root.clone(),
         setup: ai_setup,
     });
+    if let Some(google_play) = google_play {
+        steps.push(Step::ConfigureAndroid {
+            root: root.clone(),
+            google_play,
+        });
+    }
     steps.extend([
         Step::EnableServices {
             root: root.clone(),
@@ -1847,6 +1866,7 @@ pub struct IsoInput<'a> {
     pub windows_apps: WindowsApps,
     pub browser: Browser,
     pub developer_tools: DeveloperTools,
+    pub android_apps: AndroidApps,
 }
 
 /// Build an install plan from the user's own choices, with no handoff payload.
@@ -2076,6 +2096,7 @@ fn synthesize_oobe(
             windows_apps: input.windows_apps,
             browser: input.browser,
             developer_tools: input.developer_tools,
+            android_apps: input.android_apps,
         },
         target: crate::oobe::Target {
             esp_partuuid: esp.partuuid.clone(),
@@ -2170,6 +2191,7 @@ mod tests {
                 windows_apps: crate::oobe::WindowsApps::Disabled,
                 browser: crate::oobe::Browser::Chromium,
                 developer_tools: crate::oobe::DeveloperTools::default(),
+                android_apps: crate::oobe::AndroidApps::Disabled,
             },
             target: Target {
                 esp_partuuid: ESP_PARTUUID.to_owned(),
@@ -3013,9 +3035,12 @@ mod tests {
             windows_apps: WindowsApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
+            android_apps: AndroidApps::Disabled,
+            android_available: true,
         };
         edit(&mut target);
         snapshot.accelerators = target.accelerators;
+        snapshot.android_available = target.android_available;
         snapshot.memory_bytes = target.memory_bytes;
         snapshot.microarch = target.microarch;
         snapshot.crownos_repo_key = target.crownos_repo_key;
@@ -3033,6 +3058,7 @@ mod tests {
             windows_apps: target.windows_apps,
             browser: target.browser,
             developer_tools: target.developer_tools,
+            android_apps: target.android_apps,
         })
     }
 
@@ -3053,6 +3079,8 @@ mod tests {
         windows_apps: WindowsApps,
         browser: Browser,
         developer_tools: DeveloperTools,
+        android_apps: AndroidApps,
+        android_available: bool,
     }
 
     #[test]
@@ -3291,6 +3319,7 @@ mod tests {
             edits: Vec::new(),
             ai_level: AiLevel::Advanced,
             windows_apps: WindowsApps::Disabled,
+            android_apps: AndroidApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
         })
@@ -3600,6 +3629,75 @@ mod tests {
         }
     }
 
+    #[test]
+    fn android_apps_install_the_runtime_and_only_when_asked_and_able() {
+        use crate::util::pci::{Accelerator, AcceleratorKind, AcceleratorVendor};
+        let gpu = |vendor, device_id| Accelerator {
+            vendor,
+            kind: AcceleratorKind::Gpu,
+            device_id,
+        };
+        let rtx_4050 = gpu(AcceleratorVendor::Nvidia, 0x28e1);
+        let radeon_780m = gpu(AcceleratorVendor::Amd, 0x15bf);
+        let wanted = AndroidApps::Enabled { google_play: true };
+        let plan_for = |android_apps, accelerators: Vec<Accelerator>, android_available| {
+            iso_plan_with(|target| {
+                target.android_apps = android_apps;
+                target.accelerators = accelerators;
+                target.android_available = android_available;
+            })
+            .expect("a plan")
+        };
+        let packages = |plan: &Plan| -> Vec<String> {
+            plan.steps
+                .iter()
+                .find_map(|step| match step {
+                    Step::InstallBaseSystem { packages, .. } => Some(packages.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        let installs = |plan: &Plan, package: &str| packages(plan).iter().any(|p| p == package);
+        let configured = |plan: &Plan| {
+            plan.steps.iter().find_map(|step| match step {
+                Step::ConfigureAndroid { google_play, .. } => Some(*google_play),
+                _ => None,
+            })
+        };
+
+        let declined = plan_for(AndroidApps::Disabled, vec![rtx_4050], true);
+        assert_eq!(configured(&declined), None);
+        assert!(!installs(&declined, "waydroid"));
+
+        let unable = plan_for(wanted, vec![rtx_4050], false);
+        assert_eq!(configured(&unable), None);
+        assert!(!installs(&unable, "crownos-android"));
+
+        let nvidia_only = plan_for(wanted, vec![rtx_4050], true);
+        assert_eq!(configured(&nvidia_only), Some(true));
+        for package in [
+            "waydroid",
+            "lxc",
+            "python-gbinder",
+            "libgbinder",
+            "libglibutil",
+            "dnsmasq",
+            "crownos-android",
+            "crownos-android-venus",
+        ] {
+            assert!(installs(&nvidia_only, package), "{package}");
+        }
+
+        let hybrid = plan_for(
+            AndroidApps::Enabled { google_play: false },
+            vec![radeon_780m, rtx_4050],
+            true,
+        );
+        assert_eq!(configured(&hybrid), Some(false));
+        assert!(installs(&hybrid, "crownos-android"));
+        assert!(!installs(&hybrid, "crownos-android-venus"));
+    }
+
     /// The baseline: no payload, no Windows partition designated, and a boot
     /// partition followed by a btrfs root laid out in the free space the user
     /// picked.
@@ -3710,6 +3808,7 @@ mod tests {
             windows_apps: WindowsApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
+            android_apps: AndroidApps::Disabled,
         })
         .expect("no ESP needed");
         assert!(plan.boot_partition.is_some());
@@ -3747,6 +3846,7 @@ mod tests {
             windows_apps: WindowsApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
+            android_apps: AndroidApps::Disabled,
         })
         .expect_err("MBR is refused");
         assert!(matches!(refusal, Refusal::NotGpt { .. }), "{refusal:?}");
@@ -3785,6 +3885,7 @@ mod tests {
             windows_apps: WindowsApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
+            android_apps: AndroidApps::Disabled,
         };
 
         let refusal = plan_iso(&input(Vec::new())).expect_err("no table, no install");
@@ -3827,6 +3928,7 @@ mod tests {
             windows_apps: WindowsApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
+            android_apps: AndroidApps::Disabled,
         })
         .expect_err("a username with a space in it is refused");
         assert!(

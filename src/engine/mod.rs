@@ -35,6 +35,7 @@
 pub mod ai;
 pub mod ai_level;
 pub mod ai_setup;
+pub mod android;
 pub mod base;
 pub mod boot;
 pub mod btrfs;

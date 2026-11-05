@@ -4,7 +4,7 @@
 use crownos_config::system::{self, DeveloperTool};
 use crownui::prelude::{Cx, Signal, Styled, View, hstack, vstack};
 
-use crate::oobe::{Browser, WindowsApps};
+use crate::oobe::{AndroidApps, Browser, WindowsApps};
 use crate::ui::Wizard;
 use crate::ui::components::{Mark, OptionLine, RowSize, app_icon, app_icons, option_row};
 use crate::ui::layout::{PageParts, back_pill, caption, muted, next_pill};
@@ -20,9 +20,9 @@ const CARD_GAP: f32 = 16.0;
 const CAPTION_GAP: f32 = 12.0;
 const GROUP_GAP: f32 = 32.0;
 
-const BACKGROUND_SETUP: &str = "Windows apps, coding agents, Chrome and Firefox set themselves \
-     up in the background the first time CrownOS is online. You can change this later in \
-     Settings.";
+const BACKGROUND_SETUP: &str = "Windows apps, Android apps, coding agents, Chrome and Firefox set \
+     themselves up in the background the first time CrownOS is online. You can change this \
+     later in Settings.";
 
 pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
     let setup_shipped = wizard.with_untracked(cx, |wizard| {
@@ -48,10 +48,17 @@ pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
                 .collect(),
         )
     });
-    let platforms = group(
-        "Pick your app platforms",
-        vec![windows_apps_card(cx, wizard).boxed()],
-    );
+    let android_available = wizard.with_untracked(cx, |wizard| {
+        wizard
+            .context()
+            .is_some_and(|context| context.snapshot.android_available)
+    });
+    let mut platform_cards = vec![windows_apps_card(cx, wizard).boxed()];
+    if android_available {
+        platform_cards.push(android_apps_card(cx, wizard).boxed());
+        platform_cards.push(google_play_card(cx, wizard).boxed());
+    }
+    let platforms = group("Pick your app platforms", platform_cards);
     let content = vstack((
         browsers,
         tools,
@@ -140,6 +147,53 @@ fn windows_apps_card(cx: &mut Cx, wizard: Signal<Wizard>) -> impl View + use<> {
                     WindowsApps::Enabled => WindowsApps::Disabled,
                     WindowsApps::Disabled => WindowsApps::Enabled,
                 });
+            });
+        },
+    ))
+}
+
+/// Turns Android apps on with Google Play, or off.
+fn android_apps_card(cx: &mut Cx, wizard: Signal<Wizard>) -> impl View + use<> {
+    let chosen = cx.memo(move |runtime| {
+        wizard.with(runtime, |wizard| {
+            wizard.android_apps != AndroidApps::Disabled
+        })
+    });
+    card(option_row(
+        OptionLine::new("Android apps", "About 1 GB downloads"),
+        RowSize::Compact,
+        app_icon(app_icons::ANDROID_APPS),
+        Mark::Checkbox,
+        chosen,
+        move |cx| {
+            wizard.update(cx, |wizard| {
+                wizard.set_android_apps(match wizard.android_apps {
+                    AndroidApps::Disabled => AndroidApps::Enabled { google_play: true },
+                    AndroidApps::Enabled { .. } => AndroidApps::Disabled,
+                });
+            });
+        },
+    ))
+}
+
+/// Selects the Android image with Google Play. Selecting it turns Android
+/// apps on.
+fn google_play_card(cx: &mut Cx, wizard: Signal<Wizard>) -> impl View + use<> {
+    let chosen = cx.memo(move |runtime| {
+        wizard.with(runtime, |wizard| {
+            wizard.android_apps == AndroidApps::Enabled { google_play: true }
+        })
+    });
+    card(option_row(
+        OptionLine::new("Google Play", "Needs a device registration"),
+        RowSize::Compact,
+        app_icon(app_icons::ANDROID_APPS),
+        Mark::Checkbox,
+        chosen,
+        move |cx| {
+            wizard.update(cx, |wizard| {
+                let google_play = wizard.android_apps != AndroidApps::Enabled { google_play: true };
+                wizard.set_android_apps(AndroidApps::Enabled { google_play });
             });
         },
     ))

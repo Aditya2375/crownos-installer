@@ -393,6 +393,7 @@ fn print_plan(startup: Result<ui::Context, ui::Blocker>) -> ExitCode {
                 windows_apps: oobe::WindowsApps::Enabled,
                 browser: oobe::Browser::default(),
                 developer_tools: oobe::DeveloperTools::default(),
+                android_apps: oobe::AndroidApps::Enabled { google_play: true },
             })
         }
     };
