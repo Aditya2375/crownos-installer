@@ -259,6 +259,7 @@ fn snapshot(disks: Vec<Disk>) -> SystemSnapshot {
             device_id: 0x2684,
         }],
         ai_shipped: true,
+        ai_app_packages: vec!["crowndictator", "crownos-voice", "suja"],
     }
 }
 
@@ -333,6 +334,7 @@ pub fn windows_context_shifted(auto_install: bool, shift: u64) -> Context {
             swap: SwapPlan::None,
             keep_windows: true,
             ai_features: AiFeatures::Disabled,
+            ai_level: None,
             windows_apps: WindowsApps::Disabled,
             browser: Browser::Chromium,
             developer_tools: DeveloperTools::default(),

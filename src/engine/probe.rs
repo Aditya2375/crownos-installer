@@ -44,6 +44,7 @@ use crate::util::pci::{self, Accelerator};
 use crate::util::{manifest, meminfo, package_list};
 
 use super::ai::CPU_META;
+use super::ai_level::AiLevel;
 use super::base::{INSTALL_BASE_LIVE_PATH, MANIFEST_LIVE_PATH, REPO_KEY_LIVE_PATH};
 use super::setup;
 
@@ -193,9 +194,11 @@ pub struct SystemSnapshot {
     pub install_base_packages: Vec<String>,
     /// Every GPU and NPU on the PCI bus, sorted.
     pub accelerators: Vec<Accelerator>,
-    /// Whether the release's repository has the AI packages. A release without
-    /// them cannot offer AI features.
+    /// Whether the release's repository has the AI acceleration packages. A
+    /// release without them runs the AI apps without their acceleration.
     pub ai_shipped: bool,
+    /// The packages of the AI apps that the release's repository has.
+    pub ai_app_packages: Vec<&'static str>,
 }
 
 impl SystemSnapshot {
@@ -502,7 +505,20 @@ pub fn probe(system: &dyn System) -> Result<SystemSnapshot> {
         ai_shipped: published_manifest
             .as_deref()
             .is_some_and(|manifest| manifest::ships_package(manifest, CPU_META)),
+        ai_app_packages: published_manifest
+            .as_deref()
+            .map(ai_app_packages)
+            .unwrap_or_default(),
     })
+}
+
+/// The AI app packages that `manifest` has in the repository.
+fn ai_app_packages(manifest: &str) -> Vec<&'static str> {
+    AiLevel::Advanced
+        .apps()
+        .map(|app| app.package)
+        .filter(|package| manifest::ships_package(manifest, package))
+        .collect()
 }
 
 /// The machine's GPUs and NPUs. An unreadable bus is no accelerators, which
@@ -1085,7 +1101,9 @@ pub(crate) mod fixture {
         packages = [\"crownbar\", \"crowndock\", \"crownos-appstore\", \"crownos-setup\", \"crownos-voice\"]\n\
         online = [\"crownos-voice\"]\n\
         [[package]]\nname = \"crownbar\"\nversion = \"0.3.0-1\"\n\
-        [[package]]\nname = \"crownos-ai-cpu\"\nversion = \"0.1.0-1\"\n";
+        [[package]]\nname = \"crownos-ai-cpu\"\nversion = \"0.1.0-1\"\n\
+        [[package]]\nname = \"crowndictator\"\nversion = \"0.1.0-1\"\n\
+        [[package]]\nname = \"suja\"\nversion = \"0.1.0-1\"\n";
 
     /// A [`FakeSystem`] wired up with the fixtures above.
     pub(crate) fn machine(findmnt: &str) -> FakeSystem {
@@ -1158,6 +1176,13 @@ mod tests {
         assert_eq!(esp.fstype.as_deref(), Some("vfat"));
         assert_eq!(esp.start_sector, 2048);
         assert_eq!(esp.end_sector(), 534527);
+    }
+
+    #[test]
+    fn only_the_ai_apps_in_the_repository_are_offered() {
+        let snapshot = probe(&machine(FINDMNT_JSON_IN_RAM)).expect("probe");
+        assert!(snapshot.ai_shipped);
+        assert_eq!(snapshot.ai_app_packages, ["crowndictator", "suja"]);
     }
 
     #[test]

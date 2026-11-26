@@ -3,12 +3,14 @@
 use crownui::kit::ButtonVariant;
 use crownui::prelude::{Cx, Listeners, Signal, Styled, View, vstack};
 
-use crate::engine::ai::{Backend, ai_plan};
-use crate::engine::plan::{Plan, Reclaim, bytes};
-use crate::oobe::AiFeatures;
+use crate::engine::ai::Backend;
+use crate::engine::ai_level::AiLevel;
+use crate::engine::ai_setup::AiSetup;
+use crate::engine::plan::{Plan, Reclaim, Step, bytes};
 use crate::ui::Wizard;
 use crate::ui::components::{Status, Tone, alert, note, pill, stage_row};
 use crate::ui::layout::{BLOCK_GAP, PageParts, back_pill, caption, tiles};
+use crate::util::word_list::word_list;
 
 pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
     let Some((plan, dry_run)) = wizard.with_untracked(cx, |wizard| {
@@ -25,7 +27,7 @@ pub fn build(cx: &mut Cx, wizard: Signal<Wizard>) -> PageParts {
 
     let content = vstack((
         point_of_no_return(&plan, dry_run),
-        acceleration(cx, wizard),
+        ai(&plan),
         steps(cx, &plan),
         vstack(warnings).gap(BLOCK_GAP),
         note(Tone::Info, reclaim(&plan)),
@@ -80,15 +82,38 @@ fn point_of_no_return(plan: &Plan, dry_run: bool) -> impl View + use<> {
     )
 }
 
-/// What runs the AI features here, and the licence that comes with NVIDIA
-/// Maxine. Only when the release ships the AI packages and AI is on.
-fn acceleration(cx: &mut Cx, wizard: Signal<Wizard>) -> Option<impl View + use<>> {
-    let backends = wizard.with_untracked(cx, |wizard| {
-        let context = wizard.context()?;
-        (context.snapshot.ai_shipped && wizard.ai_features == AiFeatures::Enabled)
-            .then(|| ai_plan(&context.snapshot.accelerators).backends)
+/// The AI apps that download, what runs them here, and the licence that
+/// comes with NVIDIA Maxine. Only when AI is on.
+fn ai(plan: &Plan) -> Option<impl View + use<>> {
+    let setup = plan.steps.iter().find_map(|step| match step {
+        Step::ConfigureAi { setup, .. } => Some(setup),
+        _ => None,
     })?;
-    Some(note(Tone::Info, acceleration_summary(&backends)))
+    (setup.level != AiLevel::Off).then(|| note(Tone::Info, ai_summary(setup)))
+}
+
+fn ai_summary(setup: &AiSetup) -> String {
+    let features: Vec<&str> = setup
+        .features()
+        .into_iter()
+        .map(|feature| feature.name())
+        .collect();
+    let apps = if features.is_empty() {
+        format!(
+            "{} AI: this release has no AI apps to download.",
+            setup.level.name()
+        )
+    } else {
+        format!(
+            "{} AI: {} download during the install, or once the new system is online.",
+            setup.level.name(),
+            word_list(&features)
+        )
+    };
+    match &setup.acceleration {
+        Some(acceleration) => format!("{apps} {}", acceleration_summary(&acceleration.backends)),
+        None => apps,
+    }
 }
 
 fn acceleration_summary(backends: &[Backend]) -> String {
@@ -98,10 +123,7 @@ fn acceleration_summary(backends: &[Backend]) -> String {
     } else {
         ""
     };
-    format!(
-        "AI features run on {}. Their packages download during the install, or once the new system is online.{maxine}",
-        names.join(", then ")
-    )
+    format!("AI features run on {}.{maxine}", names.join(", then "))
 }
 
 /// The real step list, not a summary of it: a summary is a second description

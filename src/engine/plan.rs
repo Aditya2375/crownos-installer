@@ -68,7 +68,9 @@ use crate::oobe::{
 use crate::util::cpuinfo::Microarch;
 use crate::util::manifest;
 
-use super::ai::{self, AiPlan};
+use super::ai;
+use super::ai_level::AiLevel;
+use super::ai_setup::AiSetup;
 use super::base;
 use super::boot::EspOrigin;
 use super::btrfs;
@@ -688,8 +690,9 @@ pub enum Step {
     /// Download the CrownOS packages that the live image does not carry, and
     /// record them for the `crownos-setup` runner.
     InstallOnlinePackages { root: String, packages: Vec<String> },
-    /// Record the AI stack chosen for this machine, after its packages.
-    ConfigureAiAcceleration { root: String, plan: AiPlan },
+    /// Record the AI level and the AI stack chosen for this machine, and
+    /// enable the user units of the AI apps, after their packages.
+    ConfigureAi { root: String, setup: AiSetup },
     /// Record the browser and developer tools for the `crownos-setup` runner,
     /// which downloads them after the first boot.
     ConfigureSetup { root: String, config: SetupConfig },
@@ -728,12 +731,14 @@ pub enum Step {
         root: String,
         esp_rel: String,
     },
-    /// `useradd`, into the group that may use `sudo`.
+    /// `useradd`, into the group that may use `sudo` and the groups that the
+    /// chosen apps need.
     CreateUser {
         root: String,
         username: String,
         full_name: Option<String>,
         admin_group: String,
+        extra_groups: Vec<String>,
     },
     /// `chpasswd`, taking the password on stdin. The only step that consumes a
     /// secret.
@@ -834,7 +839,13 @@ impl Step {
             Self::ConfigureRepositories { .. } => "Configuring package repositories".to_owned(),
             Self::AddCrownosRepository { .. } => "Adding the CrownOS repository".to_owned(),
             Self::InstallOnlinePackages { .. } => "Downloading CrownOS apps".to_owned(),
-            Self::ConfigureAiAcceleration { .. } => "Setting up AI acceleration".to_owned(),
+            Self::ConfigureAi { setup, .. } if setup.acceleration.is_some() => {
+                "Setting up AI acceleration".to_owned()
+            }
+            Self::ConfigureAi { setup, .. } if !setup.apps.is_empty() => {
+                "Setting up the AI apps".to_owned()
+            }
+            Self::ConfigureAi { .. } => "Saving the AI level".to_owned(),
             Self::ConfigureSetup { .. } => "Saving the setup choices".to_owned(),
             Self::ConfigureGraphics { .. } => "Setting up graphics drivers".to_owned(),
             Self::GenerateFstab { .. } => "Writing the filesystem table".to_owned(),
@@ -1549,8 +1560,10 @@ fn system_steps(
     snapshot: &SystemSnapshot,
 ) -> Vec<Step> {
     let root = ROOT_MOUNT.to_owned();
-    let ai_plan = (oobe.install.ai_features == AiFeatures::Enabled && snapshot.ai_shipped)
+    let ai_level = AiLevel::from(&oobe.install);
+    let acceleration = (ai_level.features() == AiFeatures::Enabled && snapshot.ai_shipped)
         .then(|| ai::ai_plan(&snapshot.accelerators));
+    let ai_setup = AiSetup::new(ai_level, &snapshot.ai_app_packages, acceleration);
     let graphics_plan = graphics::graphics_plan(&snapshot.accelerators);
     let setup_shipped = snapshot.setup_shipped();
     let esp_origin = if layout.boot.is_some() {
@@ -1570,12 +1583,12 @@ fn system_steps(
             .copied()
             .map(str::to_owned),
     );
-    let online_packages: Vec<String> = snapshot
-        .published_online
-        .iter()
-        .cloned()
-        .chain(ai_plan.iter().flat_map(AiPlan::packages).map(str::to_owned))
-        .collect();
+    let mut online_packages: Vec<String> = snapshot.published_online.clone();
+    for package in ai_setup.packages() {
+        if !online_packages.iter().any(|listed| listed == package) {
+            online_packages.push(package.to_owned());
+        }
+    }
     let mut steps = vec![
         Step::InstallBaseSystem {
             root: root.clone(),
@@ -1636,6 +1649,11 @@ fn system_steps(
             username: account.username.clone(),
             full_name: account.full_name.clone(),
             admin_group: base::ADMIN_GROUP.to_owned(),
+            extra_groups: ai_setup
+                .user_groups()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
         },
         Step::SetUserPassword {
             root: root.clone(),
@@ -1681,12 +1699,10 @@ fn system_steps(
             packages: online_packages,
         });
     }
-    if let Some(plan) = ai_plan {
-        steps.push(Step::ConfigureAiAcceleration {
-            root: root.clone(),
-            plan,
-        });
-    }
+    steps.push(Step::ConfigureAi {
+        root: root.clone(),
+        setup: ai_setup,
+    });
     steps.extend([
         Step::EnableServices {
             root: root.clone(),
@@ -1822,7 +1838,7 @@ pub struct IsoInput<'a> {
     /// before anything else in the plan, and the reason the plan may destroy
     /// pre-existing partitions at all — see [`Plan::authorized_destructive`].
     pub edits: Vec<super::disks::DiskOp>,
-    pub ai_features: AiFeatures,
+    pub ai_level: AiLevel,
     pub windows_apps: WindowsApps,
     pub browser: Browser,
     pub developer_tools: DeveloperTools,
@@ -2050,7 +2066,8 @@ fn synthesize_oobe(
             // but true is the honest value: an ISO install preserves everything
             // the user did not explicitly delete in the editor.
             keep_windows: true,
-            ai_features: input.ai_features,
+            ai_features: input.ai_level.features(),
+            ai_level: Some(input.ai_level),
             windows_apps: input.windows_apps,
             browser: input.browser,
             developer_tools: input.developer_tools,
@@ -2144,6 +2161,7 @@ mod tests {
                 },
                 keep_windows: true,
                 ai_features: crate::oobe::AiFeatures::Disabled,
+                ai_level: None,
                 windows_apps: crate::oobe::WindowsApps::Disabled,
                 browser: crate::oobe::Browser::Chromium,
                 developer_tools: crate::oobe::DeveloperTools::default(),
@@ -2986,7 +3004,7 @@ mod tests {
             published_version: manifest::version(fixture::FIXTURE_MANIFEST),
             edits: Vec::new(),
             accelerators: Vec::new(),
-            ai_features: AiFeatures::Disabled,
+            ai_level: AiLevel::Off,
             windows_apps: WindowsApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
@@ -3006,7 +3024,7 @@ mod tests {
             account: account(),
             ids: ids(),
             edits: target.edits,
-            ai_features: target.ai_features,
+            ai_level: target.ai_level,
             windows_apps: target.windows_apps,
             browser: target.browser,
             developer_tools: target.developer_tools,
@@ -3026,7 +3044,7 @@ mod tests {
         published_version: Option<String>,
         edits: Vec<crate::engine::disks::DiskOp>,
         accelerators: Vec<crate::util::pci::Accelerator>,
-        ai_features: AiFeatures,
+        ai_level: AiLevel,
         windows_apps: WindowsApps,
         browser: Browser,
         developer_tools: DeveloperTools,
@@ -3132,41 +3150,50 @@ mod tests {
         assert!(refusal.to_string().contains(base::MANIFEST_LIVE_PATH));
     }
 
-    #[test]
-    fn ai_features_install_the_detected_stack_and_only_when_asked() {
+    fn rtx_4090() -> crate::util::pci::Accelerator {
         use crate::util::pci::{Accelerator, AcceleratorKind, AcceleratorVendor};
-        let rtx_4090 = Accelerator {
+        Accelerator {
             vendor: AcceleratorVendor::Nvidia,
             kind: AcceleratorKind::Gpu,
             device_id: 0x2684,
-        };
-        let pacstrapped = |plan: &Plan| -> Vec<String> {
-            plan.steps
-                .iter()
-                .find_map(|step| match step {
-                    Step::InstallBaseSystem { packages, .. } => Some(packages.clone()),
-                    _ => None,
-                })
-                .unwrap_or_default()
-        };
-        let downloaded = |plan: &Plan| -> Vec<String> {
-            plan.steps
-                .iter()
-                .find_map(|step| match step {
-                    Step::InstallOnlinePackages { packages, .. } => Some(packages.clone()),
-                    _ => None,
-                })
-                .unwrap_or_default()
-        };
-        let configures_ai = |plan: &Plan| {
-            plan.steps
-                .iter()
-                .any(|step| matches!(step, Step::ConfigureAiAcceleration { .. }))
-        };
+        }
+    }
 
+    fn downloaded(plan: &Plan) -> Vec<String> {
+        plan.steps
+            .iter()
+            .find_map(|step| match step {
+                Step::InstallOnlinePackages { packages, .. } => Some(packages.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    fn ai_setup(plan: &Plan) -> &AiSetup {
+        plan.steps
+            .iter()
+            .find_map(|step| match step {
+                Step::ConfigureAi { setup, .. } => Some(setup),
+                _ => None,
+            })
+            .expect("every plan records the AI level")
+    }
+
+    fn user_groups(plan: &Plan) -> Vec<String> {
+        plan.steps
+            .iter()
+            .find_map(|step| match step {
+                Step::CreateUser { extra_groups, .. } => Some(extra_groups.clone()),
+                _ => None,
+            })
+            .expect("a user is created")
+    }
+
+    #[test]
+    fn ai_features_install_the_detected_stack_and_only_when_asked() {
         let declined =
-            iso_plan_with(|target| target.accelerators = vec![rtx_4090]).expect("a plan");
-        assert!(!configures_ai(&declined));
+            iso_plan_with(|target| target.accelerators = vec![rtx_4090()]).expect("a plan");
+        assert_eq!(ai_setup(&declined).acceleration, None);
         assert!(
             !downloaded(&declined)
                 .iter()
@@ -3174,11 +3201,11 @@ mod tests {
         );
 
         let accepted = iso_plan_with(|target| {
-            target.accelerators = vec![rtx_4090];
-            target.ai_features = AiFeatures::Enabled;
+            target.accelerators = vec![rtx_4090()];
+            target.ai_level = AiLevel::Minimal;
         })
         .expect("a plan");
-        assert!(configures_ai(&accepted));
+        assert!(ai_setup(&accepted).acceleration.is_some());
         assert!(
             downloaded(&accepted)
                 .iter()
@@ -3189,6 +3216,119 @@ mod tests {
                 .iter()
                 .any(|p| p.starts_with("crownos-ai-")),
             "the ISO carries no AI package"
+        );
+    }
+
+    /// The fixture's repository has `crowndictator` and `suja` and none of the
+    /// other AI apps.
+    #[test]
+    fn the_level_downloads_the_ai_apps_that_the_repository_has() {
+        let level_downloads = |level: AiLevel| {
+            let plan = iso_plan_with(|target| target.ai_level = level).expect("a plan");
+            let mut apps = downloaded(&plan);
+            apps.retain(|package| {
+                AiLevel::Advanced
+                    .apps()
+                    .any(|app| app.package == package.as_str())
+            });
+            (apps, pacstrapped(&plan))
+        };
+        let (off, _) = level_downloads(AiLevel::Off);
+        assert_eq!(off, ["crownos-voice"], "only the release's own online list");
+        let (minimal, _) = level_downloads(AiLevel::Minimal);
+        assert_eq!(minimal, ["crownos-voice", "crowndictator"]);
+        let (advanced, pacstrapped) = level_downloads(AiLevel::Advanced);
+        assert_eq!(advanced, ["crownos-voice", "crowndictator", "suja"]);
+        assert!(!pacstrapped.iter().any(|package| package == "suja"));
+    }
+
+    #[test]
+    fn the_ai_apps_do_not_need_the_acceleration_packages() {
+        let mut snapshot = snapshot(fixture::FINDMNT_JSON_IN_RAM);
+        snapshot.ai_shipped = false;
+        let disk = &snapshot.disks[0];
+        let region = disk
+            .free_gaps()
+            .into_iter()
+            .max_by_key(|gap| gap.sectors)
+            .expect("a gap");
+        let plan = plan_iso(&IsoInput {
+            snapshot: &snapshot,
+            disk: disk.path.clone(),
+            region_start_sector: region.start_sector,
+            locale: Locale::default(),
+            account: account(),
+            ids: ids(),
+            edits: Vec::new(),
+            ai_level: AiLevel::Advanced,
+            windows_apps: WindowsApps::Disabled,
+            browser: Browser::default(),
+            developer_tools: DeveloperTools::default(),
+        })
+        .expect("a plan");
+        let setup = ai_setup(&plan);
+        assert_eq!(setup.acceleration, None);
+        assert_eq!(setup.level, AiLevel::Advanced);
+        let downloaded = downloaded(&plan);
+        assert!(downloaded.iter().any(|package| package == "suja"));
+        assert!(!downloaded.iter().any(|p| p.starts_with("crownos-ai-")));
+    }
+
+    #[test]
+    fn the_ai_level_is_always_written_to_the_new_system() {
+        for level in AiLevel::ALL {
+            let plan = iso_plan_with(|target| target.ai_level = level).expect("a plan");
+            assert_eq!(ai_setup(&plan).level, level);
+            let log = commands(&plan);
+            assert!(
+                log.contains(&format!(
+                    "cat > /mnt/etc/crownos/ai.ron <<'EOF'\n(\n    level: {level:?},\n"
+                )),
+                "{log}"
+            );
+        }
+    }
+
+    #[test]
+    fn dictation_puts_the_user_in_the_input_group() {
+        let off = iso_plan_with(|_| {}).expect("a plan");
+        assert!(user_groups(&off).is_empty());
+        let minimal = iso_plan_with(|target| target.ai_level = AiLevel::Minimal).expect("a plan");
+        assert_eq!(user_groups(&minimal), ["input"]);
+        assert!(
+            commands(&minimal).contains("useradd --create-home --groups wheel,input"),
+            "{}",
+            commands(&minimal)
+        );
+    }
+
+    #[test]
+    fn a_payload_without_a_level_gets_the_level_its_ai_answer_means() {
+        let plan =
+            plan_with(|oobe| oobe.install.ai_features = AiFeatures::Enabled).expect("a plan");
+        assert_eq!(ai_setup(&plan).level, AiLevel::Minimal);
+        let plan = plan_with(|oobe| {
+            oobe.install.ai_features = AiFeatures::Enabled;
+            oobe.install.ai_level = Some(AiLevel::Advanced);
+        })
+        .expect("a plan");
+        assert_eq!(ai_setup(&plan).level, AiLevel::Advanced);
+    }
+
+    #[test]
+    fn the_ai_user_units_are_enabled_after_their_packages() {
+        let plan = iso_plan_with(|target| target.ai_level = AiLevel::Advanced).expect("a plan");
+        let log = commands(&plan);
+        let download = log
+            .find("pacman -Syu --needed --noconfirm -- ")
+            .expect("the online packages download");
+        let enable = log
+            .find("systemctl --global enable -- sujad.service")
+            .expect("the assistant starts for every user");
+        assert!(download < enable, "{log}");
+        assert!(
+            !log.contains("crownos-computer-use.service"),
+            "the repository has no computer use app"
         );
     }
 
@@ -3533,7 +3673,7 @@ mod tests {
             account: account(),
             ids: ids(),
             edits: Vec::new(),
-            ai_features: AiFeatures::Disabled,
+            ai_level: AiLevel::Off,
             windows_apps: WindowsApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
@@ -3570,7 +3710,7 @@ mod tests {
             account: account(),
             ids: ids(),
             edits: Vec::new(),
-            ai_features: AiFeatures::Disabled,
+            ai_level: AiLevel::Off,
             windows_apps: WindowsApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
@@ -3608,7 +3748,7 @@ mod tests {
             account: account(),
             ids: ids(),
             edits,
-            ai_features: AiFeatures::Disabled,
+            ai_level: AiLevel::Off,
             windows_apps: WindowsApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
@@ -3650,7 +3790,7 @@ mod tests {
             },
             ids: ids(),
             edits: Vec::new(),
-            ai_features: AiFeatures::Disabled,
+            ai_level: AiLevel::Off,
             windows_apps: WindowsApps::Disabled,
             browser: Browser::default(),
             developer_tools: DeveloperTools::default(),
@@ -3864,14 +4004,14 @@ mod tests {
                 kind: AcceleratorKind::Gpu,
                 device_id: 0x2684,
             }];
-            target.ai_features = AiFeatures::Enabled;
+            target.ai_level = AiLevel::Minimal;
         })
         .expect("a plan");
         let recovery = position_of(&plan, |s| matches!(s, Step::PrepareRecovery { .. }));
         let setup_step = position_of(&plan, |s| matches!(s, Step::ConfigureSetup { .. }));
         let repository = position_of(&plan, |s| matches!(s, Step::AddCrownosRepository { .. }));
         let online = position_of(&plan, |s| matches!(s, Step::InstallOnlinePackages { .. }));
-        let ai = position_of(&plan, |s| matches!(s, Step::ConfigureAiAcceleration { .. }));
+        let ai = position_of(&plan, |s| matches!(s, Step::ConfigureAi { .. }));
         assert!(setup_step < repository);
         assert!(repository < online);
         assert!(

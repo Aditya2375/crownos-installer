@@ -10,6 +10,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, anyhow};
 use serde::Deserialize;
 
+use crate::engine::ai_level::AiLevel;
 use crate::engine::exec::{Event, Mode, Secrets, execute};
 use crate::engine::plan::{Account, IsoInput, Plan, Step, plan_iso};
 use crate::engine::probe::RealSystem;
@@ -28,8 +29,12 @@ pub struct Config {
     /// Appended to the installed system's kernel command line.
     #[serde(default)]
     pub kernel_args: String,
+    /// The yes or no answer of configs written before `ai_level`.
     #[serde(default)]
     pub ai_features: AiFeatures,
+    /// Wins over `ai_features` when both are given.
+    #[serde(default)]
+    pub ai_level: Option<AiLevel>,
     #[serde(default)]
     pub windows_apps: WindowsApps,
     #[serde(default)]
@@ -74,7 +79,7 @@ fn plan_for(context: &ui::Context, config: &Config) -> Result<Plan> {
         },
         ids: context.ids.clone(),
         edits: Vec::new(),
-        ai_features: config.ai_features,
+        ai_level: config.ai_level.unwrap_or_else(|| config.ai_features.into()),
         windows_apps: config.windows_apps,
         browser: config.browser,
         developer_tools: config.developer_tools,
@@ -134,6 +139,20 @@ mod tests {
                 ..DeveloperTools::default()
             }
         );
+    }
+
+    #[test]
+    fn a_config_chooses_an_ai_level_or_says_yes_to_ai_as_before() {
+        let parse =
+            |json: &str| -> Config { serde_json::from_str(json).expect("the config parses") };
+        let level =
+            parse(r#"{"username":"crown","password":"pw","hostname":"box","ai_level":"advanced"}"#);
+        assert_eq!(level.ai_level, Some(AiLevel::Advanced));
+        let yes = parse(
+            r#"{"username":"crown","password":"pw","hostname":"box","ai_features":"enabled"}"#,
+        );
+        assert_eq!(yes.ai_level, None);
+        assert_eq!(AiLevel::from(yes.ai_features), AiLevel::Minimal);
     }
 
     #[test]

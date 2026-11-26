@@ -697,6 +697,41 @@ fn the_confirmation_names_what_runs_ai_only_when_ai_is_on() {
 }
 
 #[test]
+fn the_confirmation_lists_the_ai_apps_that_download() {
+    let mut wizard = on(payload_wizard(), Page::Account);
+    sign_in(&mut wizard);
+    wizard.set_ai_level(AiLevel::Advanced);
+    wizard.go(Page::Confirm);
+    let mut app = window(wizard);
+    let summary = app.semantics_snapshot();
+    assert!(
+        summary.contains(
+            "Advanced AI: Voice dictation and Suja voice assistant (GPU) download during the \
+             install, or once the new system is online."
+        ),
+        "{summary}"
+    );
+}
+
+/// The AI apps download without the acceleration packages, so a release
+/// without those still offers every level.
+#[test]
+fn the_ai_page_is_offered_when_the_release_has_no_acceleration_packages() {
+    let mut context = iso_context();
+    context.snapshot.ai_shipped = false;
+    let mut wizard = on(Wizard::ready(context, Mode::Commit), Page::Apps);
+    sign_in(&mut wizard);
+    wizard.advance();
+    assert_eq!(wizard.page, Page::Ai);
+    let mut app = window(wizard);
+    assert!(showing(&mut app, "Choose your AI level"));
+    app.click(role(Role::RadioButton).name("Minimal")).settle();
+    press(&mut app, "Continue");
+    assert!(showing(&mut app, "Ready to install"));
+    assert!(app.exists(role(Role::ListItem).name("Setting up the AI apps")));
+}
+
+#[test]
 fn where_ai_runs_is_one_of_two_and_starts_on_this_device() {
     let mut app = window(on(iso_wizard(), Page::Ai));
     let on_device = role(Role::RadioButton).name("On this device only");

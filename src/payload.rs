@@ -427,6 +427,7 @@ pub(crate) mod tests {
                 swap: crate::oobe::SwapPlan::None,
                 keep_windows: true,
                 ai_features: crate::oobe::AiFeatures::Disabled,
+                ai_level: None,
                 windows_apps: crate::oobe::WindowsApps::Disabled,
                 browser: crate::oobe::Browser::Chromium,
                 developer_tools: crate::oobe::DeveloperTools::default(),

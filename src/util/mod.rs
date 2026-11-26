@@ -10,4 +10,5 @@ pub mod package_list;
 pub mod pci;
 pub mod png;
 pub mod preset;
+pub mod word_list;
 pub mod worker;

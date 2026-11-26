@@ -577,7 +577,7 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
 
         Step::InstallOnlinePackages { root, packages } => online::commands(root, packages),
 
-        Step::ConfigureAiAcceleration { root, plan } => plan.commands(root),
+        Step::ConfigureAi { root, setup } => setup.commands(root),
 
         Step::ConfigureSetup { root, config } => setup::commands(root, config),
 
@@ -668,12 +668,14 @@ pub fn commands_for(plan: &Plan, secrets: &Secrets, step: &Step) -> Vec<Cmd> {
             username,
             full_name,
             admin_group,
+            extra_groups,
         } => {
-            let mut args = vec![
-                "--create-home".to_owned(),
-                "--groups".to_owned(),
-                admin_group.clone(),
-            ];
+            let groups = std::iter::once(admin_group)
+                .chain(extra_groups)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut args = vec!["--create-home".to_owned(), "--groups".to_owned(), groups];
             if let Some(full_name) = full_name {
                 args.push("--comment".to_owned());
                 args.push(full_name.clone());
@@ -808,6 +810,7 @@ mod tests {
                 },
                 keep_windows: true,
                 ai_features: crate::oobe::AiFeatures::Disabled,
+                ai_level: None,
                 windows_apps: crate::oobe::WindowsApps::Disabled,
                 browser: crate::oobe::Browser::Chromium,
                 developer_tools: crate::oobe::DeveloperTools::default(),
@@ -1257,6 +1260,7 @@ mod tests {
                 swap: SwapPlan::None,
                 keep_windows: true,
                 ai_features: crate::oobe::AiFeatures::Disabled,
+                ai_level: None,
                 windows_apps: crate::oobe::WindowsApps::Disabled,
                 browser: crate::oobe::Browser::Chromium,
                 developer_tools: crate::oobe::DeveloperTools::default(),

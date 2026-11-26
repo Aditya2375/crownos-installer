@@ -389,7 +389,7 @@ fn print_plan(startup: Result<ui::Context, ui::Blocker>) -> ExitCode {
                 account,
                 ids: context.ids.clone(),
                 edits: Vec::new(),
-                ai_features: oobe::AiFeatures::Enabled,
+                ai_level: oobe::AiLevel::Advanced,
                 windows_apps: oobe::WindowsApps::Enabled,
                 browser: oobe::Browser::default(),
                 developer_tools: oobe::DeveloperTools::default(),

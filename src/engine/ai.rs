@@ -13,7 +13,8 @@ use crate::util::pci::{Accelerator, AcceleratorKind, AcceleratorVendor};
 
 use super::exec::Cmd;
 
-/// Where the installed system finds what was detected and chosen.
+/// Where the installed system finds the chosen AI level, and what was
+/// detected and set up for it. See [`AiSetup`](super::ai_setup::AiSetup).
 pub const AI_CONFIG_PATH: &str = "/etc/crownos/ai.ron";
 
 /// Downloads the NVIDIA Maxine SDK from NGC. Shipped by [`NVIDIA_META`].
@@ -101,12 +102,12 @@ impl AiPlan {
         self.backends.contains(&Backend::Maxine)
     }
 
-    /// `/etc/crownos/ai.ron`.
-    pub fn config(&self) -> String {
-        let mut config = String::from("(\n    accelerators: [\n");
+    /// The `accelerators` and `backends` fields of `/etc/crownos/ai.ron`.
+    pub fn config_fields(&self) -> String {
+        let mut fields = String::from("    accelerators: [\n");
         for accelerator in &self.accelerators {
             let _ = writeln!(
-                config,
+                fields,
                 "        (vendor: {:?}, kind: {:?}, device_id: {:#06x}),",
                 accelerator.vendor, accelerator.kind, accelerator.device_id
             );
@@ -116,26 +117,18 @@ impl AiPlan {
             .iter()
             .map(|backend| format!("{backend:?}"))
             .collect();
-        let _ = writeln!(
-            config,
-            "    ],\n    backends: [{}],\n)",
-            backends.join(", ")
-        );
-        config
+        let _ = writeln!(fields, "    ],\n    backends: [{}],", backends.join(", "));
+        fields
     }
 
-    /// Writes the config, then fetches the Maxine SDK when the NVIDIA meta is
-    /// installed. Runs after the online packages: a fetch that fails leaves the
-    /// system on a slower backend, never without one.
-    pub fn commands(&self, root: &str) -> Vec<Cmd> {
-        let mut commands = vec![Cmd::WriteFile {
-            path: format!("{root}{AI_CONFIG_PATH}"),
-            contents: self.config(),
-        }];
-        if self.uses_maxine() {
-            commands.push(Cmd::best_effort(Cmd::chroot(root, MAXINE_FETCH, &[])));
-        }
-        commands
+    /// Fetches the Maxine SDK when the NVIDIA meta is installed. Runs after
+    /// the online packages: a fetch that fails leaves the system on a slower
+    /// backend, never without one.
+    pub fn fetch_commands(&self, root: &str) -> Vec<Cmd> {
+        self.uses_maxine()
+            .then(|| Cmd::best_effort(Cmd::chroot(root, MAXINE_FETCH, &[])))
+            .into_iter()
+            .collect()
     }
 }
 
@@ -178,7 +171,7 @@ mod tests {
         let plan = ai_plan(&[]);
         assert_eq!(plan.backends, [Backend::Cpu]);
         assert_eq!(plan.packages(), [CPU_META]);
-        assert_eq!(plan.commands("/mnt").len(), 1);
+        assert!(plan.fetch_commands("/mnt").is_empty());
     }
 
     #[test]
@@ -190,7 +183,7 @@ mod tests {
         );
         assert_eq!(plan.packages(), [CPU_META, NVIDIA_META, NVIDIA_CUDA_META]);
         assert!(
-            plan.commands("/mnt")
+            plan.fetch_commands("/mnt")
                 .iter()
                 .any(|command| command.to_string().contains(MAXINE_FETCH))
         );
@@ -238,10 +231,10 @@ mod tests {
     #[test]
     fn fetches_are_best_effort() {
         let amd = device(AcceleratorVendor::Amd, AcceleratorKind::Gpu, 0x744c);
-        let commands = ai_plan(&[amd, RTX_4090]).commands("/mnt");
-        assert!(matches!(commands[0], Cmd::WriteFile { .. }));
+        let commands = ai_plan(&[amd, RTX_4090]).fetch_commands("/mnt");
+        assert!(!commands.is_empty());
         assert!(
-            commands[1..]
+            commands
                 .iter()
                 .all(|command| matches!(command, Cmd::BestEffort(_)))
         );
@@ -249,7 +242,7 @@ mod tests {
 
     #[test]
     fn the_config_names_every_accelerator_and_backend() {
-        let config = ai_plan(&[RTX_4090]).config();
+        let config = ai_plan(&[RTX_4090]).config_fields();
         assert!(config.contains("(vendor: Nvidia, kind: Gpu, device_id: 0x2684)"));
         assert!(config.contains("backends: [Maxine, Cuda, Cpu]"));
     }

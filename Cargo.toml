@@ -32,6 +32,8 @@ path = "src/main.rs"
 anyhow = { workspace = true }
 # The setup choices file the installed system reads, `/etc/crownos/setup.ron`.
 crownos-config = { workspace = true }
+# The files the `crownos-setup` runner reads on the installed system.
+crownos-setup-tasks = { workspace = true }
 # The kiosk UI, built from the CrownOS kit so the first thing the user sees
 # looks like the desktop it is about to install. `static` links Impeller into
 # the binary, so the live image needs no rpath to the SDK the build downloads.
@@ -61,6 +63,8 @@ tokio = { version = "1", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+# Reads back `/etc/crownos/ai.ron` as the installed system does.
+ron = { workspace = true }
 # Drives the whole window headlessly: every page built in every state.
 crowntest = { path = "../crownui/crowntest" }
 # Captures every page as editable layers for the CrownOS-Design Figma file.

@@ -8,7 +8,7 @@ use crate::engine::exec::{Event, Mode, Secrets};
 use crate::engine::plan::{IsoInput, Plan, PlanInput, Refusal, plan, plan_iso};
 use crate::engine::probe::Disk;
 use crate::network::Network;
-use crate::oobe::{AiFeatures, Browser, DeveloperTools, WindowsApps};
+use crate::oobe::{Browser, DeveloperTools, WindowsApps};
 use crate::provenance::Provenance;
 
 use super::editor::{PartitionAction, Row};
@@ -35,10 +35,8 @@ pub struct Wizard {
     /// depends only on the page. Recorded on the way in rather than inferred on
     /// the way out.
     pub editor_return: Option<Page>,
-    /// Whether the ISO flow sets up AI acceleration. The Windows flow's payload
-    /// carries its own answer. Follows [`ai_level`](Self::ai_level).
-    pub ai_features: AiFeatures,
-    /// How much AI the new system gets.
+    /// How much AI the new system gets. The Windows flow starts on the
+    /// payload's answer.
     pub ai_level: AiLevel,
     /// Where the models of the AI features may run.
     pub model_source: ModelSource,
@@ -79,9 +77,7 @@ impl Wizard {
             None => Target::best_for(&context.snapshot),
         };
         let install = context.oobe().map(|oobe| &oobe.install);
-        let ai_features = install
-            .map(|install| install.ai_features)
-            .unwrap_or_default();
+        let ai_level = install.map(AiLevel::from).unwrap_or_default();
         let windows_apps = install
             .map(|install| install.windows_apps)
             .unwrap_or_default();
@@ -93,8 +89,7 @@ impl Wizard {
             page,
             form,
             target,
-            ai_features,
-            ai_level: AiLevel::from(ai_features),
+            ai_level,
             windows_apps,
             browser,
             developer_tools,
@@ -131,7 +126,6 @@ impl Wizard {
             target: Target::default(),
             editor: Editor::default(),
             editor_return: None,
-            ai_features: AiFeatures::default(),
             ai_level: AiLevel::default(),
             model_source: ModelSource::default(),
             windows_apps: WindowsApps::default(),
@@ -280,7 +274,8 @@ impl Wizard {
         self.staged = Some(match &context.provenance {
             Provenance::WindowsInstaller { oobe, .. } => {
                 let mut oobe = oobe.clone();
-                oobe.install.ai_features = self.ai_features;
+                oobe.install.ai_features = self.ai_level.features();
+                oobe.install.ai_level = Some(self.ai_level);
                 oobe.install.windows_apps = self.windows_apps;
                 oobe.install.browser = self.browser;
                 oobe.install.developer_tools = self.developer_tools;
@@ -297,7 +292,6 @@ impl Wizard {
 
     pub fn set_ai_level(&mut self, ai_level: AiLevel) {
         self.ai_level = ai_level;
-        self.ai_features = ai_level.features();
         self.restage_plan();
     }
 
@@ -342,7 +336,7 @@ impl Wizard {
             account,
             ids: context.ids.clone(),
             edits: self.editor.ops.clone(),
-            ai_features: self.ai_features,
+            ai_level: self.ai_level,
             windows_apps: self.windows_apps,
             browser: self.browser,
             developer_tools: self.developer_tools,
