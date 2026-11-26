@@ -12,7 +12,7 @@ use super::palette::oobe_theme;
 use super::root::shell;
 use super::tests::{iso_context, payload_context, sign_in};
 use super::{Blocker, MIN_WINDOW_SIZE, Page, WINDOW_SIZE, Wizard};
-use crate::engine::ai_level::AiLevel;
+use crate::engine::ai_level::{AiFeature, AiLevel};
 use crate::engine::exec::{Event, Mode};
 use crate::engine::plan::bytes;
 use crate::network::{AccessPoint, Snapshot};
@@ -706,11 +706,24 @@ fn the_confirmation_lists_the_ai_apps_that_download() {
     let summary = app.semantics_snapshot();
     assert!(
         summary.contains(
-            "Advanced AI: Voice dictation and Suja voice assistant (GPU) download during the \
-             install, or once the new system is online."
+            "Advanced AI downloads Voice dictation during the install, or once the new system \
+             is online."
         ),
-        "{summary}"
+        "the assistant needs an NVIDIA GPU, which this machine lacks: {summary}"
     );
+}
+
+#[test]
+fn without_an_nvidia_gpu_the_assistant_says_what_it_needs() {
+    let mut app = window(on(iso_wizard(), Page::Ai));
+    let assistant = role(Role::ListItem).name("Suja voice assistant (needs an NVIDIA GPU)");
+    assert_eq!(
+        app.count(assistant),
+        AiLevel::ALL.len(),
+        "one row on each card"
+    );
+    let gpu_row = role(Role::ListItem).name(AiFeature::Assistant.name());
+    assert_eq!(app.count(gpu_row), 0);
 }
 
 /// The AI apps download without the acceleration packages, so a release

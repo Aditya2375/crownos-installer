@@ -24,13 +24,20 @@ pub struct AiSetup {
 
 impl AiSetup {
     /// The setup for `level`, with only the apps whose package is in
-    /// `repository_packages`.
-    pub fn new(level: AiLevel, repository_packages: &[&str], acceleration: Option<AiPlan>) -> Self {
+    /// `repository_packages` and that run on this machine.
+    pub fn new(
+        level: AiLevel,
+        repository_packages: &[&str],
+        has_nvidia_gpu: bool,
+        acceleration: Option<AiPlan>,
+    ) -> Self {
         Self {
             level,
             apps: level
                 .apps()
-                .filter(|app| repository_packages.contains(&app.package))
+                .filter(|app| {
+                    repository_packages.contains(&app.package) && app.runs_on(has_nvidia_gpu)
+                })
                 .copied()
                 .collect(),
             acceleration,
@@ -123,12 +130,17 @@ mod tests {
 
     const EVERY_APP: &[&str] = &[
         "crowndictator",
+        "crowndictator-cuda",
         "crownos-voice",
+        "crownos-voice-onnx",
         "suja",
         "crownos-visual-context-engine",
         "crownos-computer-use",
         "crownos-secrets-manager",
     ];
+
+    const NVIDIA_GPU: bool = true;
+    const NO_NVIDIA_GPU: bool = false;
 
     const RTX_4090: Accelerator = Accelerator {
         vendor: AcceleratorVendor::Nvidia,
@@ -157,7 +169,12 @@ mod tests {
 
     #[test]
     fn only_the_apps_in_the_repository_are_set_up() {
-        let setup = AiSetup::new(AiLevel::Advanced, &["suja", "crownos-voice"], None);
+        let setup = AiSetup::new(
+            AiLevel::Advanced,
+            &["suja", "crownos-voice"],
+            NVIDIA_GPU,
+            None,
+        );
         assert_eq!(
             setup.packages().collect::<Vec<_>>(),
             ["crownos-voice", "suja"]
@@ -169,17 +186,55 @@ mod tests {
     }
 
     #[test]
+    fn the_cuda_apps_are_set_up_only_with_an_nvidia_gpu() {
+        let packages = |has_nvidia_gpu| {
+            AiSetup::new(AiLevel::Advanced, EVERY_APP, has_nvidia_gpu, None)
+                .packages()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(packages(NVIDIA_GPU), EVERY_APP);
+        assert_eq!(
+            packages(NO_NVIDIA_GPU),
+            [
+                "crowndictator",
+                "crownos-voice",
+                "crownos-voice-onnx",
+                "crownos-visual-context-engine",
+                "crownos-computer-use",
+                "crownos-secrets-manager",
+            ]
+        );
+        let without_nvidia = AiSetup::new(AiLevel::Advanced, EVERY_APP, NO_NVIDIA_GPU, None);
+        assert!(!without_nvidia.features().contains(&AiFeature::Assistant));
+        assert!(
+            !without_nvidia
+                .user_units()
+                .any(|unit| unit == "sujad.service")
+        );
+    }
+
+    #[test]
     fn the_apps_and_the_acceleration_metas_are_downloaded() {
-        let setup = AiSetup::new(AiLevel::Minimal, EVERY_APP, Some(ai_plan(&[])));
+        let setup = AiSetup::new(
+            AiLevel::Minimal,
+            EVERY_APP,
+            NO_NVIDIA_GPU,
+            Some(ai_plan(&[])),
+        );
         assert_eq!(
             setup.packages().collect::<Vec<_>>(),
-            ["crowndictator", "crownos-voice", "crownos-ai-cpu"]
+            [
+                "crowndictator",
+                "crownos-voice",
+                "crownos-voice-onnx",
+                "crownos-ai-cpu"
+            ]
         );
     }
 
     #[test]
     fn off_writes_only_the_level() {
-        let setup = AiSetup::new(AiLevel::Off, EVERY_APP, None);
+        let setup = AiSetup::new(AiLevel::Off, EVERY_APP, NO_NVIDIA_GPU, None);
         assert_eq!(setup.config(), "(\n    level: Off,\n)\n");
         let commands = setup.commands("/mnt");
         let [Cmd::WriteFile { path, .. }] = commands.as_slice() else {
@@ -196,7 +251,7 @@ mod tests {
             (AiLevel::Advanced, WrittenLevel::Advanced),
         ] {
             for acceleration in [None, Some(ai_plan(&[RTX_4090]))] {
-                let config = AiSetup::new(level, EVERY_APP, acceleration).config();
+                let config = AiSetup::new(level, EVERY_APP, NVIDIA_GPU, acceleration).config();
                 assert_eq!(written_level(&config), written, "{config}");
             }
         }
@@ -204,8 +259,13 @@ mod tests {
 
     #[test]
     fn the_installed_system_reads_the_acceleration_beside_the_level() {
-        let config =
-            AiSetup::new(AiLevel::Advanced, EVERY_APP, Some(ai_plan(&[RTX_4090]))).config();
+        let config = AiSetup::new(
+            AiLevel::Advanced,
+            EVERY_APP,
+            NVIDIA_GPU,
+            Some(ai_plan(&[RTX_4090])),
+        )
+        .config();
         let read: AiConfig = ron::from_str(&config).unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(
             read.backends,
@@ -216,7 +276,7 @@ mod tests {
 
     #[test]
     fn the_user_units_are_recorded_and_enabled_for_every_user() {
-        let setup = AiSetup::new(AiLevel::Minimal, EVERY_APP, None);
+        let setup = AiSetup::new(AiLevel::Minimal, EVERY_APP, NO_NVIDIA_GPU, None);
         let log: Vec<String> = setup
             .commands("/mnt")
             .iter()
@@ -247,16 +307,16 @@ mod tests {
     #[test]
     fn dictation_puts_the_user_in_the_input_group() {
         assert_eq!(
-            AiSetup::new(AiLevel::Minimal, EVERY_APP, None).user_groups(),
+            AiSetup::new(AiLevel::Minimal, EVERY_APP, NO_NVIDIA_GPU, None).user_groups(),
             ["input"]
         );
         assert!(
-            AiSetup::new(AiLevel::Off, EVERY_APP, None)
+            AiSetup::new(AiLevel::Off, EVERY_APP, NO_NVIDIA_GPU, None)
                 .user_groups()
                 .is_empty()
         );
         assert!(
-            AiSetup::new(AiLevel::Advanced, &["suja"], None)
+            AiSetup::new(AiLevel::Advanced, &["suja"], NVIDIA_GPU, None)
                 .user_groups()
                 .is_empty(),
             "no dictation app, no input group"

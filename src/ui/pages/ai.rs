@@ -34,9 +34,14 @@ const fn gaps(density: Density) -> (f32, f32) {
 
 pub fn build(cx: &mut Cx, wizard: Signal<Wizard>, density: Memo<Density>) -> PageParts {
     let metrics = cx.memo(move |runtime| CardMetrics::for_density(density.get(runtime)));
+    let has_nvidia_gpu = wizard.with_untracked(cx, |wizard| {
+        wizard
+            .context()
+            .is_some_and(|context| context.snapshot.has_nvidia_gpu())
+    });
     let cards: Vec<AnyView> = AiLevel::ALL
         .iter()
-        .map(|&level| level_choice(cx, wizard, level, metrics).boxed())
+        .map(|&level| level_choice(cx, wizard, level, has_nvidia_gpu, metrics).boxed())
         .collect();
     let levels = hstack(cards)
         .gap(CARD_GAP)
@@ -96,6 +101,7 @@ fn level_choice(
     cx: &mut Cx,
     wizard: Signal<Wizard>,
     level: AiLevel,
+    has_nvidia_gpu: bool,
     metrics: Memo<CardMetrics>,
 ) -> impl View + use<> {
     let chosen = cx.memo(move |runtime| wizard.with(runtime, |wizard| wizard.ai_level == level));
@@ -106,7 +112,12 @@ fn level_choice(
         badge: (level == RECOMMENDED).then_some("Recommended"),
         features: AiFeature::ALL
             .iter()
-            .map(|&feature| (feature.name(), level.includes(feature)))
+            .map(|&feature| {
+                (
+                    feature.label(has_nvidia_gpu),
+                    level.includes(feature) && feature.runs_on(has_nvidia_gpu),
+                )
+            })
             .collect(),
     };
     level_card(cx, card, metrics, chosen, move |cx| {

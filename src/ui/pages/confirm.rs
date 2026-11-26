@@ -105,7 +105,7 @@ fn ai_summary(setup: &AiSetup) -> String {
         )
     } else {
         format!(
-            "{} AI: {} download during the install, or once the new system is online.",
+            "{} AI downloads {} during the install, or once the new system is online.",
             setup.level.name(),
             word_list(&features)
         )

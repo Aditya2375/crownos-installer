@@ -1563,7 +1563,12 @@ fn system_steps(
     let ai_level = AiLevel::from(&oobe.install);
     let acceleration = (ai_level.features() == AiFeatures::Enabled && snapshot.ai_shipped)
         .then(|| ai::ai_plan(&snapshot.accelerators));
-    let ai_setup = AiSetup::new(ai_level, &snapshot.ai_app_packages, acceleration);
+    let ai_setup = AiSetup::new(
+        ai_level,
+        &snapshot.ai_app_packages,
+        snapshot.has_nvidia_gpu(),
+        acceleration,
+    );
     let graphics_plan = graphics::graphics_plan(&snapshot.accelerators);
     let setup_shipped = snapshot.setup_shipped();
     let esp_origin = if layout.boot.is_some() {
@@ -3219,12 +3224,16 @@ mod tests {
         );
     }
 
-    /// The fixture's repository has `crowndictator` and `suja` and none of the
-    /// other AI apps.
+    /// The fixture's repository has `crowndictator`, `crowndictator-cuda`
+    /// and `suja` and none of the other AI apps.
     #[test]
     fn the_level_downloads_the_ai_apps_that_the_repository_has() {
-        let level_downloads = |level: AiLevel| {
-            let plan = iso_plan_with(|target| target.ai_level = level).expect("a plan");
+        let level_downloads = |level: AiLevel, accelerators: Vec<_>| {
+            let plan = iso_plan_with(|target| {
+                target.ai_level = level;
+                target.accelerators = accelerators;
+            })
+            .expect("a plan");
             let mut apps = downloaded(&plan);
             apps.retain(|package| {
                 AiLevel::Advanced
@@ -3233,12 +3242,31 @@ mod tests {
             });
             (apps, pacstrapped(&plan))
         };
-        let (off, _) = level_downloads(AiLevel::Off);
+        let (off, _) = level_downloads(AiLevel::Off, vec![rtx_4090()]);
         assert_eq!(off, ["crownos-voice"], "only the release's own online list");
-        let (minimal, _) = level_downloads(AiLevel::Minimal);
+        let (minimal, _) = level_downloads(AiLevel::Minimal, Vec::new());
         assert_eq!(minimal, ["crownos-voice", "crowndictator"]);
-        let (advanced, pacstrapped) = level_downloads(AiLevel::Advanced);
-        assert_eq!(advanced, ["crownos-voice", "crowndictator", "suja"]);
+        let (advanced, _) = level_downloads(AiLevel::Advanced, Vec::new());
+        assert_eq!(
+            advanced,
+            ["crownos-voice", "crowndictator"],
+            "suja needs an NVIDIA GPU"
+        );
+        let (minimal, _) = level_downloads(AiLevel::Minimal, vec![rtx_4090()]);
+        assert_eq!(
+            minimal,
+            ["crownos-voice", "crowndictator", "crowndictator-cuda"]
+        );
+        let (advanced, pacstrapped) = level_downloads(AiLevel::Advanced, vec![rtx_4090()]);
+        assert_eq!(
+            advanced,
+            [
+                "crownos-voice",
+                "crowndictator",
+                "crowndictator-cuda",
+                "suja"
+            ]
+        );
         assert!(!pacstrapped.iter().any(|package| package == "suja"));
     }
 
@@ -3246,6 +3274,7 @@ mod tests {
     fn the_ai_apps_do_not_need_the_acceleration_packages() {
         let mut snapshot = snapshot(fixture::FINDMNT_JSON_IN_RAM);
         snapshot.ai_shipped = false;
+        snapshot.accelerators = vec![rtx_4090()];
         let disk = &snapshot.disks[0];
         let region = disk
             .free_gaps()
@@ -3317,7 +3346,11 @@ mod tests {
 
     #[test]
     fn the_ai_user_units_are_enabled_after_their_packages() {
-        let plan = iso_plan_with(|target| target.ai_level = AiLevel::Advanced).expect("a plan");
+        let plan = iso_plan_with(|target| {
+            target.ai_level = AiLevel::Advanced;
+            target.accelerators = vec![rtx_4090()];
+        })
+        .expect("a plan");
         let log = commands(&plan);
         let download = log
             .find("pacman -Syu --needed --noconfirm -- ")

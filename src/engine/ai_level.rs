@@ -25,37 +25,68 @@ pub struct AiApp {
     pub user_units: &'static [&'static str],
     /// The groups the user must be in.
     pub user_groups: &'static [&'static str],
+    /// The package runs only on an NVIDIA GPU of the Turing generation or
+    /// later, because it uses CUDA.
+    pub needs_nvidia_gpu: bool,
+}
+
+impl AiApp {
+    pub const fn runs_on(&self, has_nvidia_gpu: bool) -> bool {
+        has_nvidia_gpu || !self.needs_nvidia_gpu
+    }
 }
 
 const DICTATOR: AiApp = AiApp {
     package: "crowndictator",
     user_units: &["crowndictator.service"],
     user_groups: &[INPUT_GROUP],
+    needs_nvidia_gpu: false,
 };
+const DICTATOR_CUDA: AiApp = AiApp {
+    package: "crowndictator-cuda",
+    user_units: &[],
+    user_groups: &[],
+    needs_nvidia_gpu: true,
+};
+/// `crown-voice-models.service` has no `[Install]` section: the drop-in of
+/// `crownos-voice-onnx` pulls it in.
 const VOICE: AiApp = AiApp {
     package: "crownos-voice",
     user_units: &["crown-voiced.socket", "crown-voiced.service"],
     user_groups: &[],
+    needs_nvidia_gpu: false,
 };
+const VOICE_ONNX: AiApp = AiApp {
+    package: "crownos-voice-onnx",
+    user_units: &[],
+    user_groups: &[],
+    needs_nvidia_gpu: false,
+};
+/// `suja-models.service` has no `[Install]` section: `sujad.service` pulls it
+/// in.
 const SUJA: AiApp = AiApp {
     package: "suja",
     user_units: &["sujad.service"],
     user_groups: &[],
+    needs_nvidia_gpu: true,
 };
 const VISUAL_CONTEXT: AiApp = AiApp {
     package: "crownos-visual-context-engine",
     user_units: &["crown-contextd.service", "crown-context-inferd.socket"],
     user_groups: &[],
+    needs_nvidia_gpu: false,
 };
 const COMPUTER_USE: AiApp = AiApp {
     package: "crownos-computer-use",
     user_units: &["crownos-computer-use.service"],
     user_groups: &[],
+    needs_nvidia_gpu: false,
 };
 const SECRETS: AiApp = AiApp {
     package: "crownos-secrets-manager",
     user_units: &["crownos-secretsd.service"],
     user_groups: &[],
+    needs_nvidia_gpu: false,
 };
 
 impl AiLevel {
@@ -155,11 +186,29 @@ impl AiFeature {
     pub const fn apps(self) -> &'static [AiApp] {
         match self {
             Self::WallpaperDepth => &[],
-            Self::Dictation => &[DICTATOR],
-            Self::VoiceEnhancement => &[VOICE],
+            Self::Dictation => &[DICTATOR, DICTATOR_CUDA],
+            Self::VoiceEnhancement => &[VOICE, VOICE_ONNX],
             Self::Assistant => &[SUJA],
             Self::ScreenMemory => &[VISUAL_CONTEXT],
             Self::ComputerUse => &[COMPUTER_USE, SECRETS],
+        }
+    }
+
+    /// Whether the feature works on this machine: it needs no package, or
+    /// one of its packages runs here.
+    pub fn runs_on(self, has_nvidia_gpu: bool) -> bool {
+        let apps = self.apps();
+        apps.is_empty() || apps.iter().any(|app| app.runs_on(has_nvidia_gpu))
+    }
+
+    /// The name the AI page shows: a feature that does not work on this
+    /// machine says what it needs.
+    pub fn label(self, has_nvidia_gpu: bool) -> &'static str {
+        match self {
+            Self::Assistant if !self.runs_on(has_nvidia_gpu) => {
+                "Suja voice assistant (needs an NVIDIA GPU)"
+            }
+            _ => self.name(),
         }
     }
 
@@ -258,18 +307,56 @@ mod tests {
         assert!(packages(AiLevel::Off).is_empty());
         assert_eq!(
             packages(AiLevel::Minimal),
-            ["crowndictator", "crownos-voice"]
+            [
+                "crowndictator",
+                "crowndictator-cuda",
+                "crownos-voice",
+                "crownos-voice-onnx"
+            ]
         );
         assert_eq!(
             packages(AiLevel::Advanced),
             [
                 "crowndictator",
+                "crowndictator-cuda",
                 "crownos-voice",
+                "crownos-voice-onnx",
                 "suja",
                 "crownos-visual-context-engine",
                 "crownos-computer-use",
                 "crownos-secrets-manager",
             ]
+        );
+    }
+
+    #[test]
+    fn only_the_cuda_packages_need_an_nvidia_gpu() {
+        let cuda_only: Vec<&str> = AiLevel::Advanced
+            .apps()
+            .filter(|app| !app.runs_on(false))
+            .map(|app| app.package)
+            .collect();
+        assert_eq!(cuda_only, ["crowndictator-cuda", "suja"]);
+        assert!(AiLevel::Advanced.apps().all(|app| app.runs_on(true)));
+    }
+
+    #[test]
+    fn the_assistant_says_that_it_needs_an_nvidia_gpu() {
+        for feature in AiFeature::ALL {
+            assert!(feature.runs_on(true), "{feature:?}");
+            assert_eq!(
+                feature.runs_on(false),
+                feature != AiFeature::Assistant,
+                "{feature:?}"
+            );
+        }
+        assert_eq!(
+            AiFeature::Assistant.label(true),
+            AiFeature::Assistant.name()
+        );
+        assert_eq!(
+            AiFeature::Assistant.label(false),
+            "Suja voice assistant (needs an NVIDIA GPU)"
         );
     }
 

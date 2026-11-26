@@ -202,6 +202,14 @@ pub struct SystemSnapshot {
 }
 
 impl SystemSnapshot {
+    /// Whether the machine has an NVIDIA GPU of the Turing generation or
+    /// later, which the CUDA apps need.
+    pub fn has_nvidia_gpu(&self) -> bool {
+        self.accelerators
+            .iter()
+            .any(Accelerator::is_nvidia_turing_or_later)
+    }
+
     /// Whether the live image's manifest lists the `crownos-setup` runner. An
     /// image built without it cannot offer the browser and developer tools.
     pub fn setup_shipped(&self) -> bool {
@@ -1103,6 +1111,7 @@ pub(crate) mod fixture {
         [[package]]\nname = \"crownbar\"\nversion = \"0.3.0-1\"\n\
         [[package]]\nname = \"crownos-ai-cpu\"\nversion = \"0.1.0-1\"\n\
         [[package]]\nname = \"crowndictator\"\nversion = \"0.1.0-1\"\n\
+        [[package]]\nname = \"crowndictator-cuda\"\nversion = \"0.1.0-1\"\n\
         [[package]]\nname = \"suja\"\nversion = \"0.1.0-1\"\n";
 
     /// A [`FakeSystem`] wired up with the fixtures above.
@@ -1182,7 +1191,10 @@ mod tests {
     fn only_the_ai_apps_in_the_repository_are_offered() {
         let snapshot = probe(&machine(FINDMNT_JSON_IN_RAM)).expect("probe");
         assert!(snapshot.ai_shipped);
-        assert_eq!(snapshot.ai_app_packages, ["crowndictator", "suja"]);
+        assert_eq!(
+            snapshot.ai_app_packages,
+            ["crowndictator", "crowndictator-cuda", "suja"]
+        );
     }
 
     #[test]
